@@ -1,73 +1,82 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { Category, Priority, TodoItem, ThemeMode, LegacyReminder } from './types';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { Category, Priority, TodoItem, ThemeMode } from './types';
 import { CategoryTabs } from './components/CategoryTabs';
 import { TodoListView } from './components/TodoListView';
-import { AddTodoModal } from './components/AddTodoModal';
 import { Menu } from './components/Menu';
-import { Tutorial } from './components/Tutorial';
-import { ShareModal } from './components/ShareModal';
-import { NotesModal } from './components/NotesModal';
+import {
+  THEME_CACHE_KEY,
+  loadDataInBackground,
+  persistDataInBackground,
+} from './storage/todoStore';
 
-const STORAGE_KEY = 'fukimemo_data';
 const APP_PUBLIC_URL = 'https://fukimemo.vercel.app/';
 
-const INITIAL_SAMPLE_ITEMS: TodoItem[] = [
-  {
-    id: 'sample-1',
-    title: '資料を提出する',
-    category: 'todo',
-    priority: 'urgent',
-    completed: false,
-    createdAt: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
-  },
-  {
-    id: 'sample-2',
-    title: 'メールを返信する',
-    category: 'todo',
-    priority: 'medium',
-    completed: false,
-    createdAt: new Date(Date.now() - 1000 * 60 * 20).toISOString(),
-  },
-  {
-    id: 'sample-3',
-    title: '部屋を掃除する',
-    category: 'todo',
-    priority: 'later',
-    completed: false,
-    createdAt: new Date(Date.now() - 1000 * 60 * 10).toISOString(),
-  },
-  {
-    id: 'sample-4',
-    title: '牛乳・たまご',
-    category: 'shopping',
-    priority: 'urgent',
-    completed: false,
-    createdAt: new Date(Date.now() - 1000 * 60 * 25).toISOString(),
-  },
-  {
-    id: 'sample-5',
-    title: 'ティッシュペーパー',
-    category: 'shopping',
-    priority: 'medium',
-    completed: false,
-    createdAt: new Date(Date.now() - 1000 * 60 * 15).toISOString(),
-  },
-  {
-    id: 'sample-6',
-    title: 'シャンプーの詰め替え',
-    category: 'shopping',
-    priority: 'later',
-    completed: false,
-    createdAt: new Date(Date.now() - 1000 * 60 * 5).toISOString(),
-  },
-];
+// Lazy-load secondary UI chunks so initial screen JS stays minimal
+const AddTodoModal = lazy(() => import('./components/AddTodoModal'));
+const Tutorial = lazy(() => import('./components/Tutorial'));
+const ShareModal = lazy(() => import('./components/ShareModal'));
+const NotesModal = lazy(() => import('./components/NotesModal'));
+
+function getInitialThemeMode(): ThemeMode {
+  try {
+    const cached = localStorage.getItem(THEME_CACHE_KEY);
+    if (cached === 'light' || cached === 'dark' || cached === 'system') {
+      return cached;
+    }
+  } catch {
+    // ignore
+  }
+  return 'system';
+}
+
+function scheduleAfterFirstPaint(callback: () => void): () => void {
+  let executed = false;
+  const run = () => {
+    if (executed) return;
+    executed = true;
+    callback();
+  };
+
+  const rafId = window.requestAnimationFrame(() => {
+    setTimeout(run, 0);
+  });
+  // Fallback for background/throttled tabs where rAF may pause
+  const fallbackTimer = window.setTimeout(run, 32);
+
+  return () => {
+    window.cancelAnimationFrame(rafId);
+    window.clearTimeout(fallbackTimer);
+  };
+}
+
+function scheduleIdle(callback: () => void): () => void {
+  if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+    const win = window as Window & {
+      requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback: (id: number) => void;
+    };
+    const id = win.requestIdleCallback(callback, { timeout: 1000 });
+    return () => win.cancelIdleCallback(id);
+  }
+  const timer = globalThis.setTimeout(callback, 120);
+  return () => globalThis.clearTimeout(timer);
+}
+
+const PRIORITY_WEIGHT: Record<Priority, number> = {
+  urgent: 1,
+  medium: 2,
+  later: 3,
+};
 
 export default function App() {
   const [items, setItems] = useState<TodoItem[]>([]);
+  const [isHydrating, setIsHydrating] = useState(true);
+  const [isCompletedReady, setIsCompletedReady] = useState(false);
   const [activeCategory, setActiveCategory] = useState<Category>('todo');
-  const [themeMode, setThemeMode] = useState<ThemeMode>('system');
-  const [isDarkEffective, setIsDarkEffective] = useState(false);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(getInitialThemeMode);
+  const [isDarkEffective, setIsDarkEffective] = useState(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('theme-dark')
+  );
 
   // Modals state
   const [isAddOpen, setIsAddOpen] = useState(false);
@@ -77,110 +86,156 @@ export default function App() {
   const [showShare, setShowShare] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
 
+  const hasHydratedRef = useRef(false);
+  const pendingSaveRef = useRef<{ items: TodoItem[]; themeMode: ThemeMode } | null>(null);
+
   // System Dark Mode Detection
   useEffect(() => {
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const updateTheme = () => {
-      if (themeMode === 'system') {
-        setIsDarkEffective(mediaQuery.matches);
-      } else {
-        setIsDarkEffective(themeMode === 'dark');
-      }
+      setIsDarkEffective(themeMode === 'system' ? mediaQuery.matches : themeMode === 'dark');
     };
-
     updateTheme();
     mediaQuery.addEventListener('change', updateTheme);
     return () => mediaQuery.removeEventListener('change', updateTheme);
   }, [themeMode]);
 
-  // Apply theme class to document
+  // Apply theme class
   useEffect(() => {
+    const root = document.documentElement;
     if (isDarkEffective) {
-      document.documentElement.classList.add('theme-dark');
+      root.classList.add('theme-dark');
       document.body.classList.add('theme-dark');
     } else {
-      document.documentElement.classList.remove('theme-dark');
+      root.classList.remove('theme-dark');
       document.body.classList.remove('theme-dark');
     }
   }, [isDarkEffective]);
 
-  // Load and migrate data
+  // Phase 2: Background data loading AFTER initial screen paints
   useEffect(() => {
-    const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('fukirima_data');
-    const hasSeenTutorial = localStorage.getItem('fukimemo_tutorial_seen');
+    let cancelled = false;
+    let cancelIdleCompleted: (() => void) | undefined;
+    let cancelIdlePrefetch: (() => void) | undefined;
 
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
+    const cancelPaintWait = scheduleAfterFirstPaint(async () => {
+      const loaded = await loadDataInBackground();
+      if (cancelled) return;
 
-        if (parsed.themeMode) {
-          setThemeMode(parsed.themeMode);
-        } else if (parsed.theme) {
-          setThemeMode(parsed.theme === 'dark' ? 'dark' : 'light');
-        }
+      hasHydratedRef.current = true;
+      setItems(loaded.items);
+      setThemeMode(loaded.themeMode);
+      setIsHydrating(false);
 
-        const rawItems = parsed.items || parsed.reminders || [];
-        if (Array.isArray(rawItems) && rawItems.length > 0) {
-          const migrated: TodoItem[] = rawItems.map((raw: LegacyReminder, index: number) => {
-            let priority: Priority = 'medium';
-            if (raw.priority) {
-              priority = raw.priority;
-            } else if (typeof raw.importance === 'number') {
-              if (raw.importance >= 70) priority = 'urgent';
-              else if (raw.importance >= 35) priority = 'medium';
-              else priority = 'later';
-            }
+      // Defer completed-items section & secondary modal chunk prefetching to idle frames
+      cancelIdleCompleted = scheduleIdle(() => {
+        if (!cancelled) setIsCompletedReady(true);
+      });
 
-            return {
-              id: raw.id || `migrated-${index}-${Date.now()}`,
-              title: raw.title || raw.text || '無題のメモ',
-              category: raw.category || 'todo',
-              priority,
-              completed: !!raw.completed,
-              createdAt: raw.createdAt || new Date().toISOString(),
-              completedAt: raw.completedAt || null,
-            };
-          });
-          setItems(migrated);
-        } else {
-          setItems(INITIAL_SAMPLE_ITEMS);
-        }
-      } catch (e) {
-        console.error('Failed to parse storage:', e);
-        setItems(INITIAL_SAMPLE_ITEMS);
-      }
-    } else {
-      setItems(INITIAL_SAMPLE_ITEMS);
-    }
+      cancelIdlePrefetch = scheduleIdle(() => {
+        if (cancelled) return;
+        void import('./components/AddTodoModal');
+        void import('./components/MenuDrawer');
+        void import('./components/Tutorial');
+        void import('./components/NotesModal');
+        void import('./components/ShareModal');
+      });
+    });
 
-    if (!hasSeenTutorial) {
-      setShowTutorial(true);
-      localStorage.setItem('fukimemo_tutorial_seen', 'true');
-    }
+    return () => {
+      cancelled = true;
+      cancelPaintWait();
+      cancelIdleCompleted?.();
+      cancelIdlePrefetch?.();
+    };
   }, []);
 
-  // Save data to localStorage
+  // Background debounced save (never blocks UI clicks)
   useEffect(() => {
-    if (items.length > 0) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ items, themeMode }));
-    } else {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ items: [], themeMode }));
-    }
+    if (!hasHydratedRef.current) return;
+
+    const payload = { items, themeMode };
+    pendingSaveRef.current = payload;
+
+    const timer = window.setTimeout(() => {
+      if (pendingSaveRef.current) {
+        void persistDataInBackground(pendingSaveRef.current);
+        pendingSaveRef.current = null;
+      }
+    }, 120);
+
+    return () => window.clearTimeout(timer);
   }, [items, themeMode]);
+
+  // Ensure pending edits flush if the user leaves/hides the page
+  useEffect(() => {
+    const flushPending = () => {
+      if (pendingSaveRef.current) {
+        void persistDataInBackground(pendingSaveRef.current);
+        pendingSaveRef.current = null;
+      }
+    };
+    window.addEventListener('pagehide', flushPending);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPending();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushPending);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  // Single-pass pre-sorted buckets so switching between 「やること」 and 「買うもの」 is O(1)
+  const buckets = useMemo(() => {
+    const todoActive: TodoItem[] = [];
+    const todoCompleted: TodoItem[] = [];
+    const shoppingActive: TodoItem[] = [];
+    const shoppingCompleted: TodoItem[] = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.category === 'shopping') {
+        if (item.completed) shoppingCompleted.push(item);
+        else shoppingActive.push(item);
+      } else {
+        if (item.completed) todoCompleted.push(item);
+        else todoActive.push(item);
+      }
+    }
+
+    const sortActive = (a: TodoItem, b: TodoItem) => {
+      const pDiff = PRIORITY_WEIGHT[a.priority] - PRIORITY_WEIGHT[b.priority];
+      if (pDiff !== 0) return pDiff;
+      return a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
+    };
+
+    const sortCompleted = (a: TodoItem, b: TodoItem) => {
+      const tA = a.completedAt || '';
+      const tB = b.completedAt || '';
+      return tB < tA ? -1 : tB > tA ? 1 : 0;
+    };
+
+    todoActive.sort(sortActive);
+    shoppingActive.sort(sortActive);
+    todoCompleted.sort(sortCompleted);
+    shoppingCompleted.sort(sortCompleted);
+
+    return { todoActive, todoCompleted, shoppingActive, shoppingCompleted };
+  }, [items]);
 
   // Handlers
   const handleToggleComplete = useCallback((id: string) => {
+    const nowIso = new Date().toISOString();
     setItems((prev) =>
       prev.map((item) => {
-        if (item.id === id) {
-          const nextCompleted = !item.completed;
-          return {
-            ...item,
-            completed: nextCompleted,
-            completedAt: nextCompleted ? new Date().toISOString() : null,
-          };
-        }
-        return item;
+        if (item.id !== id) return item;
+        const nextCompleted = !item.completed;
+        return {
+          ...item,
+          completed: nextCompleted,
+          completedAt: nextCompleted ? nowIso : null,
+        };
       })
     );
   }, []);
@@ -253,13 +308,10 @@ export default function App() {
     return { dateStr, dayStr };
   }, []);
 
-  const todoCount = useMemo(() => {
-    return items.filter((i) => i.category === 'todo' && !i.completed).length;
-  }, [items]);
-
-  const shoppingCount = useMemo(() => {
-    return items.filter((i) => i.category === 'shopping' && !i.completed).length;
-  }, [items]);
+  const currentActiveItems =
+    activeCategory === 'todo' ? buckets.todoActive : buckets.shoppingActive;
+  const currentCompletedItems =
+    activeCategory === 'todo' ? buckets.todoCompleted : buckets.shoppingCompleted;
 
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] selection:bg-[var(--text-primary)] selection:text-[var(--bg-primary)] pb-28">
@@ -295,66 +347,73 @@ export default function App() {
         {/* Category Navigation - Flat underline tabs */}
         <CategoryTabs
           activeCategory={activeCategory}
-          onSelectCategory={(cat) => setActiveCategory(cat)}
-          todoCount={todoCount}
-          shoppingCount={shoppingCount}
+          onSelectCategory={setActiveCategory}
+          todoCount={buckets.todoActive.length}
+          shoppingCount={buckets.shoppingActive.length}
+          isHydrating={isHydrating}
         />
 
-        {/* Content Section */}
+        {/* Content Section - Instant 0ms switching */}
         <main className="w-full">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeCategory}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.12 }}
-            >
-              <TodoListView
-                category={activeCategory}
-                items={items}
-                onToggleComplete={handleToggleComplete}
-                onDelete={handleDelete}
-                onEdit={handleEdit}
-                onOpenAdd={handleOpenAdd}
-                onClearCompleted={handleClearCompleted}
-                onMoveCategory={handleMoveCategory}
-              />
-            </motion.div>
-          </AnimatePresence>
+          <TodoListView
+            category={activeCategory}
+            activeItems={currentActiveItems}
+            completedItems={currentCompletedItems}
+            isHydrating={isHydrating}
+            isCompletedReady={isCompletedReady}
+            onToggleComplete={handleToggleComplete}
+            onDelete={handleDelete}
+            onEdit={handleEdit}
+            onOpenAdd={handleOpenAdd}
+            onClearCompleted={handleClearCompleted}
+            onMoveCategory={handleMoveCategory}
+          />
         </main>
       </div>
 
-      {/* Add / Edit Todo Modal */}
-      <AddTodoModal
-        isOpen={isAddOpen}
-        onClose={() => {
-          setIsAddOpen(false);
-          setEditingItem(null);
-        }}
-        onSave={handleSaveTodo}
-        initialCategory={addCategory}
-        editingItem={editingItem}
-      />
+      {/* Lazy-loaded Modals */}
+      {isAddOpen && (
+        <Suspense fallback={null}>
+          <AddTodoModal
+            isOpen={isAddOpen}
+            onClose={() => {
+              setIsAddOpen(false);
+              setEditingItem(null);
+            }}
+            onSave={handleSaveTodo}
+            initialCategory={addCategory}
+            editingItem={editingItem}
+          />
+        </Suspense>
+      )}
 
-      {/* Tutorial Modal */}
-      <Tutorial
-        isOpen={showTutorial}
-        onClose={() => setShowTutorial(false)}
-      />
+      {showTutorial && (
+        <Suspense fallback={null}>
+          <Tutorial
+            isOpen={showTutorial}
+            onClose={() => setShowTutorial(false)}
+          />
+        </Suspense>
+      )}
 
-      {/* Share Modal */}
-      <ShareModal
-        isOpen={showShare}
-        onClose={() => setShowShare(false)}
-        url={APP_PUBLIC_URL}
-      />
+      {showShare && (
+        <Suspense fallback={null}>
+          <ShareModal
+            isOpen={showShare}
+            onClose={() => setShowShare(false)}
+            url={APP_PUBLIC_URL}
+          />
+        </Suspense>
+      )}
 
-      {/* Notes Modal */}
-      <NotesModal
-        isOpen={showNotes}
-        onClose={() => setShowNotes(false)}
-      />
+      {showNotes && (
+        <Suspense fallback={null}>
+          <NotesModal
+            isOpen={showNotes}
+            onClose={() => setShowNotes(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

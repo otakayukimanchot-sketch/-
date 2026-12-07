@@ -1,5 +1,4 @@
 import React from 'react';
-import { motion } from 'motion/react';
 import { Category, CATEGORY_INFO } from '../types';
 
 interface CategoryTabsProps {
@@ -7,13 +6,15 @@ interface CategoryTabsProps {
   onSelectCategory: (category: Category) => void;
   todoCount: number;
   shoppingCount: number;
+  isHydrating?: boolean;
 }
 
-export const CategoryTabs: React.FC<CategoryTabsProps> = ({
+export const CategoryTabs: React.FC<CategoryTabsProps> = React.memo(({
   activeCategory,
   onSelectCategory,
   todoCount,
   shoppingCount,
+  isHydrating = false,
 }) => {
   const tabs = [
     {
@@ -29,7 +30,7 @@ export const CategoryTabs: React.FC<CategoryTabsProps> = ({
   ];
 
   return (
-    <nav 
+    <nav
       aria-label="カテゴリー切替"
       className="w-full border-b border-[var(--line-border)] flex items-center gap-8 text-sm"
     >
@@ -41,7 +42,7 @@ export const CategoryTabs: React.FC<CategoryTabsProps> = ({
             key={tab.key}
             type="button"
             onClick={() => onSelectCategory(tab.key)}
-            className={`relative pb-3 pt-2 font-medium tracking-tight transition-colors flex items-center gap-2 cursor-pointer select-none ${
+            className={`relative pb-3 pt-2 font-medium tracking-tight transition-colors duration-150 flex items-center gap-2 cursor-pointer select-none ${
               isSelected
                 ? 'text-[var(--text-primary)] font-semibold'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -49,20 +50,21 @@ export const CategoryTabs: React.FC<CategoryTabsProps> = ({
           >
             <span className="text-base sm:text-lg">{tab.title}</span>
 
-            <span className="text-xs font-mono tabular-nums text-[var(--text-tertiary)]">
-              {tab.count}
+            <span className="text-xs font-mono tabular-nums text-[var(--text-tertiary)] min-w-[1ch]">
+              {isHydrating ? '·' : tab.count}
             </span>
 
-            {isSelected && (
-              <motion.div
-                layoutId="activeTabUnderline"
-                className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--text-primary)]"
-                transition={{ type: 'spring', stiffness: 500, damping: 40 }}
-              />
-            )}
+            <span
+              aria-hidden="true"
+              className={`absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--text-primary)] transition-transform duration-150 origin-left ${
+                isSelected ? 'scale-x-100' : 'scale-x-0'
+              }`}
+            />
           </button>
         );
       })}
     </nav>
   );
-};
+});
+
+CategoryTabs.displayName = 'CategoryTabs';
