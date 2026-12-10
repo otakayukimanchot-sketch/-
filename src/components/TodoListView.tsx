@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
-import { Category, TodoItem, CATEGORY_INFO } from '../types';
+import { Trash2, ChevronDown, ChevronUp } from 'lucide-react';
+import { Category, Priority, TodoItem, CATEGORY_INFO } from '../types';
 import { TodoItemRow } from './TodoItemRow';
 
 interface TodoListViewProps {
@@ -11,8 +11,8 @@ interface TodoListViewProps {
   isCompletedReady: boolean;
   onToggleComplete: (id: string) => void;
   onDelete: (id: string) => void;
-  onEdit: (item: TodoItem) => void;
-  onOpenAdd: (category: Category) => void;
+  onUpdate: (data: { id: string; title: string; category: Category; priority: Priority }) => void;
+  onFocusAdd: () => void;
   onClearCompleted: (category: Category) => void;
   onMoveCategory: (id: string, newCategory: Category) => void;
 }
@@ -25,8 +25,8 @@ export const TodoListView: React.FC<TodoListViewProps> = React.memo(({
   isCompletedReady,
   onToggleComplete,
   onDelete,
-  onEdit,
-  onOpenAdd,
+  onUpdate,
+  onFocusAdd,
   onClearCompleted,
   onMoveCategory,
 }) => {
@@ -82,7 +82,7 @@ export const TodoListView: React.FC<TodoListViewProps> = React.memo(({
                 item={item}
                 onToggleComplete={onToggleComplete}
                 onDelete={onDelete}
-                onEdit={onEdit}
+                onUpdate={onUpdate}
                 onMoveCategory={onMoveCategory}
               />
             ))}
@@ -94,10 +94,10 @@ export const TodoListView: React.FC<TodoListViewProps> = React.memo(({
             </p>
             <button
               type="button"
-              onClick={() => onOpenAdd(category)}
+              onClick={onFocusAdd}
               className="text-sm font-medium text-[var(--text-primary)] underline underline-offset-4 hover:opacity-75 transition-opacity cursor-pointer"
             >
-              ＋ 新しい項目を追加する
+              下の入力欄から追加する
             </button>
           </div>
         )}
@@ -106,15 +106,21 @@ export const TodoListView: React.FC<TodoListViewProps> = React.memo(({
       {/* Completed Items Section: Hydrated smoothly in background after active items */}
       {isCompletedReady && completedItems.length > 0 && (
         <section className="w-full pt-8 mt-12 border-t border-[var(--line-border)] space-y-4 anim-fade-in">
-          <div className="flex items-center justify-between py-1">
-            <button
-              type="button"
-              onClick={() => setShowCompleted((prev) => !prev)}
-              className="flex items-center gap-2 text-xs font-semibold tracking-wider uppercase text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-            >
-              <span>完了済み ({completedItems.length})</span>
-              {showCompleted ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            </button>
+          <div className="flex items-center justify-between gap-2 py-1 flex-wrap">
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowCompleted((prev) => !prev)}
+                className="flex items-center gap-1.5 font-semibold tracking-wider uppercase text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                <span>完了済み ({completedItems.length})</span>
+                {showCompleted ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+              <span className="text-[var(--text-tertiary)]" aria-hidden="true">·</span>
+              <span className="text-[11px] text-[var(--text-tertiary)]">
+                3日後に自動削除
+              </span>
+            </div>
 
             <button
               type="button"
@@ -138,7 +144,7 @@ export const TodoListView: React.FC<TodoListViewProps> = React.memo(({
                   item={item}
                   onToggleComplete={onToggleComplete}
                   onDelete={onDelete}
-                  onEdit={onEdit}
+                  onUpdate={onUpdate}
                   onMoveCategory={onMoveCategory}
                 />
               ))}
@@ -146,17 +152,6 @@ export const TodoListView: React.FC<TodoListViewProps> = React.memo(({
           )}
         </section>
       )}
-
-      {/* Floating Action Button: Clean flat circular button */}
-      <button
-        type="button"
-        onClick={() => onOpenAdd(category)}
-        aria-label="新しい項目を追加"
-        className="fixed bottom-8 right-8 w-14 h-14 bg-[var(--text-primary)] text-[var(--bg-primary)] border border-[var(--line-border)] flex items-center justify-center hover:opacity-90 active:scale-95 transition-transform duration-150 z-40 cursor-pointer"
-        style={{ borderRadius: '9999px' }}
-      >
-        <Plus size={24} strokeWidth={2} />
-      </button>
     </div>
   );
 });

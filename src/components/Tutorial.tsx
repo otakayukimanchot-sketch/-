@@ -57,19 +57,19 @@ export const Tutorial: React.FC<TutorialProps> = ({ isOpen, onClose }) => {
 
           <section className="space-y-1.5 pb-4 border-b border-[var(--line-subtle)]">
             <h3 className="font-semibold text-xs tracking-wider uppercase text-[var(--text-secondary)]">
-              02. 3段階の重要度順に自動整理
+              02. 下部バーから素早く追加
             </h3>
             <p className="text-sm">
-              「やばめ」「そこそこ」「後で」の重要度を設定すると、リストの上から優先度順に自動で並び替わります。
+              画面下部の入力欄にそのまま書き込むだけで追加できます。重要度（やばめ・そこそこ・後で）もワンタップで選べ、連続入力にも対応しています。
             </p>
           </section>
 
           <section className="space-y-1.5">
             <h3 className="font-semibold text-xs tracking-wider uppercase text-[var(--text-secondary)]">
-              03. タップで完了
+              03. 完了と3日後の自動削除
             </h3>
             <p className="text-sm">
-              各項目のチェックをタップすると取り消し線が引かれ、下部の「完了済み」へ移動します。再度タップでいつでも未完了に戻せます。
+              チェックをタップすると取り消し線が引かれて「完了済み」へ移動します。完了した項目は3日後に自動で削除されます（それまでは再タップで未完了に戻せます）。
             </p>
           </section>
         </div>

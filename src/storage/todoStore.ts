@@ -9,6 +9,9 @@ const LEGACY_STORAGE_KEY = 'fukimemo_data';
 const LEGACY_STORAGE_KEY_OLD = 'fukirima_data';
 export const THEME_CACHE_KEY = 'fukimemo_theme';
 
+// Completed items are automatically deleted after 3 days
+export const COMPLETED_RETENTION_MS = 3 * 24 * 60 * 60 * 1000;
+
 export const INITIAL_SAMPLE_ITEMS: TodoItem[] = [
   {
     id: 'sample-1',
@@ -63,6 +66,28 @@ export const INITIAL_SAMPLE_ITEMS: TodoItem[] = [
 export interface PersistedPayload {
   items: TodoItem[];
   themeMode: ThemeMode;
+}
+
+/**
+ * Removes items that have been marked completed for 3 days or longer.
+ */
+export function pruneExpiredCompletedItems(
+  items: TodoItem[],
+  nowMs: number = Date.now()
+): { items: TodoItem[]; prunedCount: number } {
+  let prunedCount = 0;
+  const kept = items.filter((item) => {
+    if (!item.completed) return true;
+    const refIso = item.completedAt || item.createdAt;
+    const completedMs = refIso ? Date.parse(refIso) : NaN;
+    if (Number.isNaN(completedMs)) return true;
+    if (nowMs - completedMs >= COMPLETED_RETENTION_MS) {
+      prunedCount += 1;
+      return false;
+    }
+    return true;
+  });
+  return { items: kept, prunedCount };
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -141,17 +166,22 @@ function migrateRawItems(rawItems: LegacyReminder[]): TodoItem[] {
 }
 
 /**
- * Loads persisted state asynchronously in the background without blocking initial paint.
- * Checks IndexedDB first, then falls back/migrates from localStorage, or seeds initial samples.
+ * Loads persisted state asynchronously in the background without blocking initial paint,
+ * and automatically deletes completed items older than 3 days.
  */
 export async function loadDataInBackground(): Promise<PersistedPayload> {
   // 1. Try fast asynchronous IndexedDB read first
   const idbData = await readFromIndexedDB();
   if (idbData && Array.isArray(idbData.items)) {
-    return {
-      items: idbData.items,
+    const { items, prunedCount } = pruneExpiredCompletedItems(idbData.items);
+    const payload: PersistedPayload = {
+      items,
       themeMode: idbData.themeMode || 'system',
     };
+    if (prunedCount > 0) {
+      void persistDataInBackground(payload);
+    }
+    return payload;
   }
 
   // 2. Fallback / migrate from localStorage asynchronously
@@ -170,13 +200,13 @@ export async function loadDataInBackground(): Promise<PersistedPayload> {
       }
 
       const rawItems = parsed.items || parsed.reminders;
-      const items = Array.isArray(rawItems)
+      const migrated = Array.isArray(rawItems)
         ? migrateRawItems(rawItems)
         : INITIAL_SAMPLE_ITEMS;
 
+      const { items } = pruneExpiredCompletedItems(migrated);
       const payload: PersistedPayload = { items, themeMode };
-      // Persist migrated data into IndexedDB in background
-      void writeToIndexedDB(payload);
+      void persistDataInBackground(payload);
       return payload;
     }
   } catch (err) {

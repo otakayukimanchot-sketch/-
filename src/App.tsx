@@ -2,17 +2,18 @@ import React, { Suspense, lazy, useState, useEffect, useMemo, useCallback, useRe
 import { Category, Priority, TodoItem, ThemeMode } from './types';
 import { CategoryTabs } from './components/CategoryTabs';
 import { TodoListView } from './components/TodoListView';
+import { QuickAddBar, QuickAddBarHandle } from './components/QuickAddBar';
 import { Menu } from './components/Menu';
 import {
   THEME_CACHE_KEY,
   loadDataInBackground,
   persistDataInBackground,
+  pruneExpiredCompletedItems,
 } from './storage/todoStore';
 
 const APP_PUBLIC_URL = 'https://fukimemo.vercel.app/';
 
-// Lazy-load secondary UI chunks so initial screen JS stays minimal
-const AddTodoModal = lazy(() => import('./components/AddTodoModal'));
+// Lazy-load secondary modal chunks so initial screen JS stays minimal
 const Tutorial = lazy(() => import('./components/Tutorial'));
 const ShareModal = lazy(() => import('./components/ShareModal'));
 const NotesModal = lazy(() => import('./components/NotesModal'));
@@ -40,7 +41,6 @@ function scheduleAfterFirstPaint(callback: () => void): () => void {
   const rafId = window.requestAnimationFrame(() => {
     setTimeout(run, 0);
   });
-  // Fallback for background/throttled tabs where rAF may pause
   const fallbackTimer = window.setTimeout(run, 32);
 
   return () => {
@@ -78,16 +78,14 @@ export default function App() {
     typeof document !== 'undefined' && document.documentElement.classList.contains('theme-dark')
   );
 
-  // Modals state
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [addCategory, setAddCategory] = useState<Category>('todo');
-  const [editingItem, setEditingItem] = useState<TodoItem | null>(null);
+  // Secondary modals state
   const [showTutorial, setShowTutorial] = useState(false);
   const [showShare, setShowShare] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
 
   const hasHydratedRef = useRef(false);
   const pendingSaveRef = useRef<{ items: TodoItem[]; themeMode: ThemeMode } | null>(null);
+  const quickAddRef = useRef<QuickAddBarHandle>(null);
 
   // System Dark Mode Detection
   useEffect(() => {
@@ -134,7 +132,6 @@ export default function App() {
 
       cancelIdlePrefetch = scheduleIdle(() => {
         if (cancelled) return;
-        void import('./components/AddTodoModal');
         void import('./components/MenuDrawer');
         void import('./components/Tutorial');
         void import('./components/NotesModal');
@@ -147,6 +144,29 @@ export default function App() {
       cancelPaintWait();
       cancelIdleCompleted?.();
       cancelIdlePrefetch?.();
+    };
+  }, []);
+
+  // Automatically purge completed items older than 3 days while the app stays open
+  useEffect(() => {
+    const runPrune = () => {
+      if (!hasHydratedRef.current) return;
+      setItems((prev) => {
+        const { items: next, prunedCount } = pruneExpiredCompletedItems(prev);
+        return prunedCount > 0 ? next : prev;
+      });
+    };
+
+    const intervalId = window.setInterval(runPrune, 15 * 60 * 1000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runPrune();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
@@ -244,19 +264,25 @@ export default function App() {
     setItems((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const handleEdit = useCallback((item: TodoItem) => {
-    setEditingItem(item);
-    setIsAddOpen(true);
-  }, []);
+  const handleAddTodo = useCallback(
+    (data: { title: string; category: Category; priority: Priority }) => {
+      const newItem: TodoItem = {
+        id: crypto.randomUUID(),
+        title: data.title,
+        category: data.category,
+        priority: data.priority,
+        completed: false,
+        createdAt: new Date().toISOString(),
+      };
+      setItems((prev) => [...prev, newItem]);
+      // Switch to target category if added to the other list so the user immediately sees it
+      setActiveCategory(data.category);
+    },
+    []
+  );
 
-  const handleOpenAdd = useCallback((category?: Category) => {
-    setEditingItem(null);
-    setAddCategory(category || activeCategory);
-    setIsAddOpen(true);
-  }, [activeCategory]);
-
-  const handleSaveTodo = useCallback((data: { title: string; category: Category; priority: Priority; id?: string }) => {
-    if (data.id) {
+  const handleUpdateTodo = useCallback(
+    (data: { id: string; title: string; category: Category; priority: Priority }) => {
       setItems((prev) =>
         prev.map((item) =>
           item.id === data.id
@@ -269,18 +295,12 @@ export default function App() {
             : item
         )
       );
-    } else {
-      const newItem: TodoItem = {
-        id: crypto.randomUUID(),
-        title: data.title,
-        category: data.category,
-        priority: data.priority,
-        completed: false,
-        createdAt: new Date().toISOString(),
-      };
-      setItems((prev) => [...prev, newItem]);
-    }
-    setEditingItem(null);
+    },
+    []
+  );
+
+  const handleFocusAdd = useCallback(() => {
+    quickAddRef.current?.focus();
   }, []);
 
   const handleClearCompleted = useCallback((category: Category) => {
@@ -314,10 +334,10 @@ export default function App() {
     activeCategory === 'todo' ? buckets.todoCompleted : buckets.shoppingCompleted;
 
   return (
-    <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] selection:bg-[var(--text-primary)] selection:text-[var(--bg-primary)] pb-28">
+    <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] selection:bg-[var(--text-primary)] selection:text-[var(--bg-primary)] pb-36">
       {/* Top Header - Apple / Stripe Style Flat Header */}
       <header className="w-full border-b border-[var(--line-border)] bg-[var(--bg-primary)]">
-        <div className="max-w-3xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between">
+        <div className="max-w-3xl mx-auto px-5 sm:px-8 h-14 flex items-center justify-between">
           <div>
             <h1 className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
               ふきメモ
@@ -343,7 +363,7 @@ export default function App() {
       </header>
 
       {/* Main Container - Full-width vertical reading flow */}
-      <div className="max-w-3xl mx-auto px-5 sm:px-8 pt-6 space-y-6">
+      <div className="max-w-3xl mx-auto px-5 sm:px-8 pt-5 space-y-6">
         {/* Category Navigation - Flat underline tabs */}
         <CategoryTabs
           activeCategory={activeCategory}
@@ -363,30 +383,22 @@ export default function App() {
             isCompletedReady={isCompletedReady}
             onToggleComplete={handleToggleComplete}
             onDelete={handleDelete}
-            onEdit={handleEdit}
-            onOpenAdd={handleOpenAdd}
+            onUpdate={handleUpdateTodo}
+            onFocusAdd={handleFocusAdd}
             onClearCompleted={handleClearCompleted}
             onMoveCategory={handleMoveCategory}
           />
         </main>
       </div>
 
-      {/* Lazy-loaded Modals */}
-      {isAddOpen && (
-        <Suspense fallback={null}>
-          <AddTodoModal
-            isOpen={isAddOpen}
-            onClose={() => {
-              setIsAddOpen(false);
-              setEditingItem(null);
-            }}
-            onSave={handleSaveTodo}
-            initialCategory={addCategory}
-            editingItem={editingItem}
-          />
-        </Suspense>
-      )}
+      {/* Always-Ready Ergonomic Bottom Quick-Add Bar */}
+      <QuickAddBar
+        ref={quickAddRef}
+        activeCategory={activeCategory}
+        onAdd={handleAddTodo}
+      />
 
+      {/* Lazy-loaded Secondary Modals */}
       {showTutorial && (
         <Suspense fallback={null}>
           <Tutorial

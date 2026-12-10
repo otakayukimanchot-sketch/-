@@ -48,6 +48,15 @@ export const NotesModal: React.FC<NotesModalProps> = ({ isOpen, onClose }) => {
         <div className="space-y-6 text-sm text-[var(--text-primary)] leading-relaxed">
           <section className="space-y-1 pb-4 border-b border-[var(--line-subtle)]">
             <h3 className="font-semibold text-xs tracking-wider uppercase text-[var(--text-secondary)]">
+              完了済み項目の自動削除
+            </h3>
+            <p className="text-sm">
+              完了にした項目は3日間保持されたあと、リストをすっきり保つために自動的に削除されます。
+            </p>
+          </section>
+
+          <section className="space-y-1 pb-4 border-b border-[var(--line-subtle)]">
+            <h3 className="font-semibold text-xs tracking-wider uppercase text-[var(--text-secondary)]">
               ローカル保存
             </h3>
             <p className="text-sm">
